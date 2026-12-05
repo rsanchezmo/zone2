@@ -31,6 +31,11 @@ INSTRUCTIONS = (HERE / "instructions.md").read_text()
 
 Output = str | DeferredToolRequests
 _turn_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+def turn_lock(conversation_id: str) -> asyncio.Lock:
+    """Held while a turn of the conversation runs; turns take it one after another."""
+    return _turn_locks[conversation_id]
 LOCAL_PROVIDERS = ("ollama",)
 # A reply someone waits for thinks briefly: Luna's default (medium) effort made a turn up to three
 # times slower, most of it reasoning, for answers no better on the questions tried
@@ -149,7 +154,7 @@ async def run_turn(
     sees the run as it happens: tool calls, their results, and the reply as it is written.
     `model_settings` None leaves the model's own reasoning effort, for a turn nobody waits for."""
     # Turns of one conversation run one after another: each continues from what the last one stored
-    async with _turn_locks[conversation_id]:
+    async with turn_lock(conversation_id):
         turn = await conversations.begin(deps.db, conversation_id, prompt=prompt is not None,
                                          approvals=approvals is not None)
         # A new message while writes wait for a yes is a no to them, in the same session

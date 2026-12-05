@@ -76,11 +76,7 @@ def recovery_today(cache: GarminDailyStatsCache, today: date) -> dict[str, Any] 
             "qualifier": sleep_score.get("qualifierKey"),
             "seconds": sleep.get("sleepTimeSeconds"),
         } if sleep_score.get("value") is not None else None,
-        "hrv": {
-            "last_night": hrv.get("lastNightAvg"),
-            "weekly": hrv.get("weeklyAvg"),
-            "status": hrv.get("status"),
-        } if hrv.get("lastNightAvg") is not None else None,
+        "hrv": _hrv(hrv) if hrv.get("lastNightAvg") is not None else None,
         "body_battery": {
             "at_wake": summary.get("bodyBatteryAtWakeTime"),
             "now": summary.get("bodyBatteryMostRecentValue"),
@@ -90,6 +86,25 @@ def recovery_today(cache: GarminDailyStatsCache, today: date) -> dict[str, Any] 
             "avg_7d": summary.get("lastSevenDaysAvgRestingHeartRate"),
         } if summary.get("restingHeartRate") is not None else None,
     }
+
+
+class HrvBand(StrEnum):
+    BELOW = "below"
+    WITHIN = "within"
+    ABOVE = "above"
+
+
+def _hrv(hrv: dict[str, Any]) -> dict[str, Any]:
+    """Last night's HRV against the athlete's balanced band: `status` is a 7-day verdict that
+    lags, so it reads BALANCED through a dip and LOW after one has passed."""
+    last = hrv["lastNightAvg"]
+    baseline = hrv.get("baseline") or {}
+    low, high = baseline.get("balancedLow"), baseline.get("balancedUpper")
+    out: dict[str, Any] = {"last_night": last, "weekly": hrv.get("weeklyAvg"), "status": hrv.get("status")}
+    if low is not None and high is not None:
+        out["band"] = [low, high]
+        out["last_night_vs_band"] = HrvBand.BELOW if last < low else HrvBand.ABOVE if last > high else HrvBand.WITHIN
+    return out
 
 
 def is_hard(session: dict[str, Any]) -> bool:

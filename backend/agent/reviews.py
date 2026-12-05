@@ -18,20 +18,26 @@ from backend.db import DB_PATH, connect_db
 from backend.services import session_scores
 from backend.services import sessions as planned_sessions
 from zone2.core import Zone2
+from zone2.utils import SportCategory, get_sport_category
 
 logger = logging.getLogger(__name__)
 
 # A sync reviews what it brings in from this far back, so a first or full sync doesn't
 # review the whole history
 REVIEW_WINDOW = timedelta(days=2)
-# The worker also looks at the queue this often, should a wake-up be missed
+# The worker also looks at the queue this often, should a wake-up be missed, and retries a
+# review that waited for the athlete to answer the writes pending in the chat
 FALLBACK_S = 600
+# Outside a plan, only these sports' sessions get a review: a gym session's data (time, HR)
+# says nothing the coach can judge
+REVIEWED_OUTSIDE_PLANS = {SportCategory.RUNNING, SportCategory.WALKING, SportCategory.CYCLING,
+                          SportCategory.SWIMMING}
 
 
 class ReviewStatus(StrEnum):
     QUEUED = "queued"
     DONE = "done"
-    SKIPPED = "skipped"  # no planned session for it, or no key for the coach's model
+    SKIPPED = "skipped"  # no planned session worth a review, already reviewed, or no key for the coach's model
     FAILED = "failed"
 
 
@@ -85,19 +91,25 @@ async def _set(db: aiosqlite.Connection, activity_id: int, status: ReviewStatus)
     await db.commit()
 
 
-async def _review(z2: Zone2, activity_id: int) -> None:
+def _worth_reviewing(session: dict | None) -> bool:
+    return session is not None and (session.get("plan_id") is not None
+                                    or get_sport_category(session.get("sport_type")) in REVIEWED_OUTSIDE_PLANS)
+
+
+async def _review(z2: Zone2, activity_id: int, queued_at: str) -> None:
     async with connect_db() as db:
         session = await _planned_session(z2, db, activity_id)
-        if session is None or not preferences.has_key(await preferences.model(db)):
+        if not _worth_reviewing(session) or not preferences.has_key(await preferences.model(db)):
             await _set(db, activity_id, ReviewStatus.SKIPPED)
             return
-    status = ReviewStatus.DONE
     try:
         chat = await load_module("chat")
-        await chat.review(z2, activity_id, session)
+        status = await chat.review(z2, activity_id, session, queued_at)
     except Exception:
         logger.exception("The coach's review of activity %s failed", activity_id)
         status = ReviewStatus.FAILED
+    if status == ReviewStatus.QUEUED:
+        return
     async with connect_db() as db:
         await _set(db, activity_id, status)
 
@@ -115,7 +127,8 @@ async def worker(z2: Zone2) -> None:
         _wake.clear()
         async with connect_db() as db:
             rows = await (await db.execute(
-                "SELECT activity_id FROM agent_reviews WHERE status = ? ORDER BY queued_at", (ReviewStatus.QUEUED,),
+                "SELECT activity_id, queued_at FROM agent_reviews WHERE status = ? ORDER BY queued_at",
+                (ReviewStatus.QUEUED,),
             )).fetchall()
-        for (activity_id,) in rows:
-            await _review(z2, activity_id)
+        for activity_id, queued_at in rows:
+            await _review(z2, activity_id, queued_at)

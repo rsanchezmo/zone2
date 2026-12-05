@@ -42,6 +42,16 @@ async def entries(db: aiosqlite.Connection, plan_id: int | None = None, limit: i
     return [row_dict(r) for r in rows]
 
 
+async def reviewed_since(db: aiosqlite.Connection, activity_id: int, since: str) -> bool:
+    """Whether the coach has reviewed the activity since `since` (UTC, as SQLite's datetime('now')
+    writes it), in the chat or after a sync."""
+    row = await (await db.execute(
+        "SELECT 1 FROM coach_log WHERE activity_id = ? AND kind = ? AND created_at >= ? LIMIT 1",
+        (activity_id, Kind.REVIEW, since),
+    )).fetchone()
+    return row is not None
+
+
 async def set_status(db: aiosqlite.Connection, entry_id: int, status: SuggestionStatus) -> bool:
     cur = await db.execute(
         "UPDATE coach_log SET status = ? WHERE id = ? AND kind = ?", (status, entry_id, Kind.SUGGESTION),

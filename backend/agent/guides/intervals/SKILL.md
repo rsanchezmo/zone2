@@ -14,7 +14,7 @@ description: Design an interval, threshold, tempo or race-pace session with its 
 | Threshold | 3 × 2 km → 2 × 4 km → an 8–10 km progression | between 10K and half-marathon pace, zone 4 | jog 2–3 min |
 | Race pace | 4 × 2 km → 3 × 3 km for a 10K; long blocks for a half or marathon | goal pace | jog 2–2:30 |
 | Short reps | 8–12 × 400 m | 1500m–3K pace | jog 1 min |
-| Strides | 4–6 × 20 s | building to about 5K pace, relaxed | full recovery |
+| Strides | 4–6 × 20 s or 100–200 m | building to about 5K pace (the 5K prediction ÷ 5) or a little faster, relaxed | full recovery |
 | Hills | 8–12 × 30–90 s uphill | hard, controlled | jog down |
 
 - Total hard time: about 15–25 minutes of VO2 work, or 20–40 minutes at threshold. Grow the time at threshold through a block, e.g. 6 km, then 8 km, then a progression into race pace.

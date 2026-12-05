@@ -5,7 +5,7 @@ description: Move, swap or drop planned sessions when the week changes (a day th
 
 ## First, re-read the week
 
-The athlete edits the calendar themselves. Before proposing anything, read `planned_sessions_between` for that Monday to Sunday (plus the next week when the change is near the end), `races`, and `today` when the change is about today. Other sports in the calendar count.
+The athlete edits the calendar themselves. Before proposing anything, read `planned_sessions_between` from two days before the first day that changes to two days after the last, across the Monday: spacing rules don't stop at the week's edge, and a Sunday long run decides what Monday can hold. Read `races` too, and `today` when the change is about today. Other sports in the calendar count. Before writing an option down, check each moved session against its neighbours on both sides.
 
 ## Rules that protect the week
 

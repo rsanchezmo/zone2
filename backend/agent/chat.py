@@ -17,9 +17,11 @@ from pydantic_ai import (
 )
 
 from backend.agent import conversations, message_store, preferences
-from backend.agent.agent import ON_DEMAND, Output, build_agent, run_turn
+from backend.agent.agent import ON_DEMAND, Output, build_agent, run_turn, turn_lock
+from backend.agent.reviews import ReviewStatus
 from backend.agent.tools import AgentDeps, memory_tools, write_tools
 from backend.db import connect_db
+from backend.services import coach_log
 from zone2.core import Zone2
 from zone2.utils import SportCategory, get_sport_category
 
@@ -94,6 +96,27 @@ def _turn(result: AgentRunResult[Output], conversation_id: str) -> dict[str, Any
     }
 
 
+def _logged(part: ToolCallPart) -> str:
+    """A log_entry call as the words a turn shows when it stopped for a yes without any."""
+    entry = part.args_as_dict()
+    return f"**{entry.get('title', '')}**\n\n{entry.get('body') or ''}".strip()
+
+
+def _silent_review(result: AgentRunResult[Output]) -> str | None:
+    """What a turn logged, when it stopped for a yes without a word: the model writes its message
+    once its tools have answered, and a write waiting for a yes hasn't."""
+    if not isinstance(result.output, DeferredToolRequests):
+        return None
+    logged = None
+    for message in result.new_messages():
+        for part in message.parts:
+            if isinstance(message, ModelResponse) and isinstance(part, TextPart) and part.content.strip():
+                return None
+            if isinstance(part, ToolCallPart) and part.tool_name == "log_entry":
+                logged = _logged(part)
+    return logged
+
+
 def sse(event: dict[str, Any]) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
 
@@ -144,6 +167,8 @@ async def stream(z2: Zone2, *, conversation_id: str, page: str | None, message: 
                                         model=model, surface="chat", on_events=relay)
             logger.info("Coach turn took %.1fs on %s: %d model requests; tools: %s", time.monotonic() - started,
                         model, result.usage.requests, ", ".join(tool_times) or "none")
+            if (logged := _silent_review(result)) is not None:
+                await events.put({"type": "text", "delta": logged})
             await events.put({"type": "done", "turn": _turn(result, conversation_id)})
         except ModelAPIError as e:
             await events.put({"type": "error", "detail": model_error(e, model)})
@@ -169,9 +194,19 @@ KIND = {SportCategory.RUNNING: "run", SportCategory.WALKING: "walk", SportCatego
         SportCategory.SWIMMING: "swim"}
 
 
-async def review(z2: Zone2, activity_id: int, session: dict[str, Any]) -> None:
+async def review(z2: Zone2, activity_id: int, session: dict[str, Any], queued_at: str) -> ReviewStatus:
     """The coach's review of a new activity against the planned session it fulfils, left in
-    the conversation for the athlete to read later. Writes it proposes wait for their yes."""
+    the conversation for the athlete to read later. Writes it proposes wait for their yes.
+    Skipped when the athlete had it reviewed in the chat since it was queued; QUEUED again
+    while writes wait for their yes, since a turn now would answer them with a no."""
+    # The message whose sync queued this activity is often the athlete asking about it
+    async with turn_lock(message_store.MAIN):
+        pass
+    async with connect_db() as db:
+        if await coach_log.reviewed_since(db, activity_id, queued_at):
+            return ReviewStatus.SKIPPED
+        if pending_calls(await conversations.tail(db, message_store.MAIN)):
+            return ReviewStatus.QUEUED
     started = time.monotonic()
     row = z2.strava_activities_cache.get_activity_by_id(activity_id)
     prompt = REVIEW_PROMPT.format(
@@ -187,18 +222,18 @@ async def review(z2: Zone2, activity_id: int, session: dict[str, Any]) -> None:
                                 model_settings=None)
     logger.info("Coach review of activity %s took %.1fs on %s: %d model requests", activity_id,
                 time.monotonic() - started, model, result.usage.requests)
+    return ReviewStatus.DONE
 
 
 def transcript(messages: list[ModelMessage], starts: set[int]) -> list[dict[str, Any]]:
     """The conversation as the panel shows it: your words, the agent's, the tools between,
-    and where each session after the first began (`starts`, indices into `messages`). A review
-    the coach gave itself that ended on a write waiting for a yes, without a word, shows the
-    review it logged instead."""
+    and where each session after the first began (`starts`, indices into `messages`). A turn
+    that stopped for a yes without a word shows the review it logged instead (_silent_review)."""
     out: list[dict[str, Any]] = []
-    event_turn, said, logged = False, False, None
+    said, logged = False, None
 
     def close_turn() -> None:
-        if event_turn and not said and logged:
+        if not said and logged:
             out.append({"role": "agent", "text": logged})
 
     for i, message in enumerate(messages):
@@ -208,7 +243,7 @@ def transcript(messages: list[ModelMessage], starts: set[int]) -> list[dict[str,
             if isinstance(message, ModelRequest) and isinstance(part, UserPromptPart) and isinstance(part.content, str):
                 close_turn()
                 title = conversations.event_title(part.content)
-                event_turn, said, logged = title is not None, False, None
+                said, logged = False, None
                 out.append({"role": "event", "text": title, "at": message.timestamp.isoformat()} if title
                            else {"role": "user", "text": part.content})
             elif isinstance(message, ModelResponse) and isinstance(part, TextPart) and part.content.strip():
@@ -216,8 +251,7 @@ def transcript(messages: list[ModelMessage], starts: set[int]) -> list[dict[str,
                 out.append({"role": "agent", "text": part.content})
             elif isinstance(message, ModelResponse) and isinstance(part, ToolCallPart):
                 if part.tool_name == "log_entry":
-                    entry = part.args_as_dict()
-                    logged = f"**{entry.get('title', '')}**\n\n{entry.get('body') or ''}".strip()
+                    logged = _logged(part)
                 out.append({"role": "tool", "tool": part.tool_name})
     close_turn()
     return out

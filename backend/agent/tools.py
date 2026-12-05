@@ -154,6 +154,8 @@ def _activity(row: pd.Series, race_ids: frozenset[int]) -> dict[str, Any]:
         "max_hr": _num(row.get("max_heartrate")),
         "elevation_m": _num(row.get("total_elevation_gain")),
         "race": True if race else None,
+        # A treadmill's pace and distance are the watch's guess from the wrist
+        "indoor": True if row.get("trainer") == 1 else None,
     })
 
 
@@ -186,15 +188,21 @@ read_tools = toolset()
 
 @read_tools.tool
 async def today(ctx: RunContext[AgentDeps]) -> dict[str, Any]:
-    """Today at a glance: planned sessions, what's done, last night's recovery (readiness, sleep,
-    HRV, body battery, resting HR), fitness and form, races in the next days, and z2's suggestion."""
+    """Today at a glance: planned sessions, what's done, what was done the two days before
+    (other sports too), last night's recovery (readiness, sleep, HRV against its band, body
+    battery, resting HR), fitness and form, races in the next days, and z2's suggestion."""
     await _garmin_synced(ctx)
     z2 = ctx.deps.z2
+    today_ = z2.clock.today()
     view = z2.strava_activities_cache.get_prepared_view()
-    done = view[view["start_date_local"].dt.date == z2.clock.today()] if not view.empty else view
+    days = view["start_date_local"].dt.date if not view.empty else None
+    done = view[days == today_] if days is not None else view
+    before = view[(days >= today_ - timedelta(days=2)) & (days < today_)] if days is not None else view
     race_ids = z2.strava_analytics.race_activity_ids
     briefing = await today_briefing(z2, ctx.deps.db, [_activity(r, race_ids) for _, r in done.iterrows()])
     briefing["sessions"] = [_readable(s) for s in briefing["sessions"]]
+    # Yesterday's squash or gym explains a soft morning, and may break the plan's agreements
+    briefing["previous_2_days"] = [_activity(r, race_ids) for _, r in before.iterrows()] or None
     if (sleep := (briefing.get("recovery") or {}).get("sleep")) and sleep.get("seconds") is not None:
         sleep["time"] = _hm(sleep.pop("seconds"))
     return _compact(briefing)
@@ -271,22 +279,31 @@ def _lap_name(lap: dict[str, Any]) -> dict[str, str]:
     return {} if re.fullmatch(r"Lap \d+", name) else {"name": name}
 
 
-def _hr_recovery(result: dict[str, Any]) -> dict[str, Any]:
+def _hr_recovery(result: dict[str, Any], laps: bool) -> dict[str, Any]:
+    """The HR drop after each rep. With workout laps, a rep's time, pace and peak HR come from
+    its laps only: these reps are found in the streams, their edges a few seconds off the laps',
+    and two sets of rep numbers made the coach's tables of one session disagree."""
     if result.get("status") != "measured":
         return result
-    reps = [_compact({"start_km": _num(r["start_km"], 2), "end_km": _num(r["end_km"], 2), "time": _hms(r["duration_s"]),
-                      "pace": _pace(r["speed_ms"], "Run"), "peak_hr": r["peak_hr"], "drop_30": r["drop_30"],
-                      "drop_60": r["drop_60"], "recovery": _hms(r["recovery_s"]), "jogged": r["jogged"]})
-            for r in result["reps"]]
+
+    def rep(r: dict[str, Any]) -> dict[str, Any]:
+        timing = {} if laps else {"start_km": _num(r["start_km"], 2), "end_km": _num(r["end_km"], 2),
+                                  "time": _hms(r["duration_s"]), "pace": _pace(r["speed_ms"], "Run"),
+                                  "peak_hr": r["peak_hr"]}
+        return _compact({**timing, "drop_30": r["drop_30"], "drop_60": r["drop_60"],
+                         "recovery": _hms(r["recovery_s"]), "jogged": r["jogged"]})
+
+    reps = [rep(r) for r in result["reps"]]
     return _compact({"status": "measured", "reps": reps, "drop_30_mean": result["drop_30_mean"],
                      "drop_60_mean": result["drop_60_mean"]})
 
 
 @read_tools.tool
 async def activity_detail(ctx: RunContext[AgentDeps], activity_id: int) -> dict[str, Any]:
-    """One activity in depth: description, per-km splits, laps (the reps of intervals), best
-    efforts, for runs HR drift (decoupling), the HR drop after each rep and stops, and its Garmin
-    cost: body battery used, recovery time, the night after."""
+    """One activity in depth: description, per-km splits, laps (the reps of intervals: read
+    each rep's time, pace and HR from them), best efforts, for runs HR drift (decoupling), the HR
+    drop after each rep and stops, and its Garmin cost: body battery used, recovery time, the
+    night after. `indoor` marks a treadmill run, whose pace and distance are unreliable."""
     cache = ctx.deps.z2.strava_activities_cache
     row = await asyncio.to_thread(cache.get_activity_by_id, activity_id, include_detail=True)
     if row is None:
@@ -318,7 +335,7 @@ async def activity_detail(ctx: RunContext[AgentDeps], activity_id: int) -> dict[
         streams = await asyncio.to_thread(cache.get_streams, activity_id)
         if streams:
             detail["hr_drift"] = heart_rate_drift(streams)
-            detail["hr_recovery"] = _hr_recovery(heart_rate_recovery(streams))
+            detail["hr_recovery"] = _hr_recovery(heart_rate_recovery(streams), laps=bool(detail["laps"]))
             detail["stops"] = [
                 {"at_km": _num(st["start_km"], 2), "at": _hms(st["start_s"]), "seconds": _num(st["duration_s"])}
                 for st in detect_stops(streams)

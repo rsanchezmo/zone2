@@ -25,6 +25,10 @@ description: What z2's numbers mean and where they mislead — fitness/form, rac
 - **`average_temp`** comes from the watch on the wrist, warmed by the body. Only relative comparisons hold.
 - **Cadence:** Garmin's summary cadence counts both feet, per-stream cadence one.
 
+## Treadmill runs
+
+An `indoor` run's pace and distance come from the watch's wrist sensor and are often 10–20% off. The treadmill's speeds are the truth: the athlete often puts them in the name or description. Judge the HR, and the reps from the treadmill's speeds.
+
 ## Pauses and stops
 
 - Auto-pause stops the clock on a slow jog or while standing, so a recovery's moving time looks shorter than it was. A lap's `elapsed` and the activity's `stops` show the real length.
@@ -32,8 +36,8 @@ description: What z2's numbers mean and where they mislead — fitness/form, rac
 
 ## Garmin HRV, readiness and wellness
 
-- **HRV:** `status` (BALANCED, UNBALANCED, LOW, POOR) is a 7-day verdict and lags, and so does z2's suggestion in `today`, which uses it. Judge last night's `last_night_avg` against the athlete's band (`balanced_low`, `balanced_upper`, `low_upper`), plus the trend over several nights.
-- **Training readiness** runs POOR, LOW, MODERATE, HIGH, PRIME. Judge the day on the morning value (`at_wakeup`). `recovery_time_min` is Garmin's own estimate of the recovery still needed, in minutes.
+- **HRV:** `status` (BALANCED, UNBALANCED, LOW, POOR) is a 7-day verdict and lags, and so does z2's suggestion in `today`, which uses it. Judge last night against the athlete's band (`today`'s `last_night_vs_band`; in `wellness`, `last_night_avg` against `balanced_low` to `balanced_upper`), plus the trend over several nights.
+- **Training readiness** runs POOR, LOW, MODERATE, HIGH, PRIME. Judge the day on the morning value (`at_wakeup`). `recovery_time_min` is Garmin's own estimate of the recovery still needed, in minutes. A POOR or LOW score with HRV inside its band usually comes from that recovery time after a hard day, often another sport: read the last two days' activities before calling it fatigue.
 - **Load or life stress:** training_status's acute load against chronic load. Low HRV with a normal load points to sleep, stress or illness, not training.
 - **Resting HR** a few bpm above the athlete's usual, together with poor sleep, is a reason to keep the day easy.
 - **Missing wellness:** days the watch wasn't worn or hasn't synced have no data. Say so instead of reading the gap as a change.

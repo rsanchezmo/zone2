@@ -44,7 +44,7 @@ For a 10K goal pace G:
 
 Every quality session gets an **HR guardrail**, the point at which they give up the pace, e.g. for threshold "HR above threshold HR before km 3 of a rep → ease 5 s/km". The checkpoints decide whether the goal pace stays, not the predictor.
 
-**Watch pace on race day.** If the athlete's GPS reads long (the notes say, or a certified course they raced shows it: watch km against official km), the watch pace for the goal is faster than the course pace. At 2% long, 5:00/km on the course shows about 4:54.
+**Watch pace or course pace.** Training targets are watch paces; a goal is a course time. If the athlete's GPS reads long (the notes say, or a certified course they raced shows it: watch km against official km), the watch pace for the goal is faster than the course pace: at 2% long, 5:00/km on the course shows about 4:54. Name which one you mean every time. When the athlete names a race pace, say which they mean and the finish it gives: at 2% long, 4:54 held on the watch finishes on the goal with nothing to spare, and 5:00 on the watch finishes 2% over it.
 
 ## Checkpoints
 
@@ -63,7 +63,7 @@ Once they're agreed, the thresholds go in `add_checkpoint`, and the rest of what
 
 - An even pace: the first km at goal pace, not faster, held to about 70% of the distance before pushing.
 - Don't race by HR; expect it near the top of zone 5.
-- Give the watch pace with the GPS correction.
+- Give the watch pace with the GPS correction, and the course time at halfway and at the last few km markers, so the plan works whatever the GPS does on the day.
 
 ## Write it
 
