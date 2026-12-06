@@ -8,7 +8,7 @@ import pytest
 
 from zone2.best_efforts import BESTS_COLUMNS, BestEffort, rank_bests
 from zone2.race_predictions import (
-    Calibration, RaceResult, apply_calibration, compute_predictions, fit_fade, predict_races, prediction_history,
+    Calibration, PredictionTuning, RaceResult, apply_calibration, below_best_factors, compute_predictions, fit_fade, predict_races, prediction_history,
     race_calibration, race_distance, race_residuals, race_results, training_paces, weighted_quantile,
 )
 from zone2.utils import FadeVerdict, SportCategory, predicted_time_from_vdot, vdot_from_time_distance
@@ -119,6 +119,24 @@ def test_anchors_weigh_by_race_intensity_and_age():
     old = effort(10000, 1100.0, date="2026-08-03T12:00:00+00:00", is_top1=False)
     w = math.exp(-0.693)
     assert ten_k_central(old) == pytest.approx((1500 + 1100 * w) / (1.5 + w), abs=0.05)
+
+
+def test_running_efforts_far_below_the_best_recent_one_weigh_less():
+    test_5k = effort(5000, 1200.0, date="2026-10-25T12:00:00+00:00")
+    # A 10 km window of an interval session, jogs in it
+    intervals = effort(10000, 2700.0, is_top1=False)
+    old_and_fast = effort(5000, 1000.0, date="2026-03-01T12:00:00+00:00")
+    gap = vdot_from_time_distance(1200.0, 5000) - vdot_from_time_distance(2700.0, 10000)
+    factors = below_best_factors([test_5k, intervals, old_and_fast, effort(400, 70.0)], pd.Timestamp(NOW), 1.0, 90)
+    # The fast 5K from March is past the 90 days that set the best, and too short a 400 has no VDOT
+    assert factors == pytest.approx([1.0, math.exp(-gap), 1.0, 1.0])
+
+    def ten_k(efforts: list[BestEffort], tuning: PredictionTuning = PredictionTuning()) -> float:
+        core = compute_predictions(efforts, SportCategory.RUNNING, NOW, hr_max=0, tuning=tuning)
+        return predicted(core["predictions"], 10000)["predicted_time_s"]
+    # The test, not the session, sets the 10K; undiscounted, the session drags it 40 s slower
+    assert ten_k([test_5k, intervals]) == pytest.approx(ten_k([test_5k]), abs=2)
+    assert ten_k([test_5k, intervals], PredictionTuning(below_best_vdot=None)) > ten_k([test_5k]) + 40
 
 
 def test_vdot_takes_seventy_percent_of_a_running_central():

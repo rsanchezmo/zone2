@@ -60,13 +60,18 @@ class PredictionTuning:
     90 and decay 1.0 each shaved ~0.1–0.2pp of MAE off 180 and 1.5; the
     VDOT weight was the strongest lever (0.5 → 3.96%, 0.7 → 3.70% MAE),
     capped at 0.7 so the Riegel family still anchors the band and the
-    backtest-untested marathon. Replace StravaAnalytics.prediction_tuning
+    backtest-untested marathon. Discounting efforts below the best recent one
+    (below_best_vdot) took raw MAE from 3.58% to 2.76% and its bias from
+    -3.1% to -0.5% on 22 races (calibrated 2.96% to 2.86%), flat over scales
+    0.5–2; 1.0 sits in the middle. Replace StravaAnalytics.prediction_tuning
     to experiment."""
     recency_half_life_days: float = 90.0   # anchor age decay half-life
     dist_decay_k: float = 1.0              # distance-proximity decay exponent
     vdot_family_weight: float = 0.7        # central-estimate share for VDOT (running)
     race_boost: float = 1.5                # weight multiplier for race anchors
     intensity_floor: float = 0.4           # min quality weight for low-avg-HR anchors
+    # VDOT points below the best recent effort over which a running effort's weight falls by e
+    below_best_vdot: float | None = 1.0
 
 
 PredictionSource = Literal["predicted", "personal_record"]
@@ -286,6 +291,13 @@ def compute_predictions(
         return 1.0
 
     anchor_weights = [_recency_w(b["date"]) * _quality_w(b) for b in recent_bests]
+    # The fade compares the efforts' shape across distances and keeps anchor_weights; the
+    # predictions also discount efforts far below the athlete's best
+    fade = fit_fade(recent_bests, anchor_weights)
+    fitted_exp = fade["exponent"] if fade else None
+    if sport_category == SportCategory.RUNNING and tuning.below_best_vdot:
+        anchor_weights = [w * f for w, f in zip(anchor_weights, below_best_factors(
+            recent_bests, ref_ts, tuning.below_best_vdot, half_life))]
 
     # VDOT only applies to running. Each top-1 anchor yields a VDOT, kept
     # with its distance and weight to be re-weighted by distance proximity
@@ -306,9 +318,6 @@ def compute_predictions(
                 round(sum(v * rw for v, _, rw in vdot_anchors) / tot, 2)
                 if tot > 0 else None
             )
-
-    fade = fit_fade(recent_bests, anchor_weights)
-    fitted_exp = fade["exponent"] if fade else None
 
     # k=1 is the classical exp(-|log2|); a larger k dampens far anchors'
     # contributions (a 5K projecting to 20K) without zeroing them.
@@ -436,6 +445,25 @@ def compute_predictions(
         "fitted_exponent": fitted_exp,
         "fade": fade,
     }
+
+
+def below_best_factors(recent_bests: list[BestEffort], ref_ts: pd.Timestamp, scale_vdot: float,
+                       within_days: float) -> list[float]:
+    """A best effort shows at least that fitness, not at most: a 10 km window of an interval
+    session, warm-up and jogs in it, says far less than the 5K test of the same week. Each
+    effort's weight factor falls by e per `scale_vdot` VDOT points it sits below the best effort
+    of the last `within_days`; efforts too short for a VDOT keep theirs."""
+    vdots = [vdot_from_time_distance(b["time_s"], b["distance_m"]) for b in recent_bests]
+    since = ref_ts - pd.Timedelta(days=within_days)
+    def _utc(date: str) -> pd.Timestamp:
+        ts = pd.Timestamp(date)
+        return ts if ts.tz is not None else ts.tz_localize("UTC")
+
+    fresh = [v for b, v in zip(recent_bests, vdots) if v is not None and _utc(b["date"]) >= since]
+    if not fresh:
+        return [1.0] * len(recent_bests)
+    best = max(fresh)
+    return [1.0 if v is None else math.exp(-max(0.0, best - v) / scale_vdot) for v in vdots]
 
 
 def fit_fade(recent_bests: list[BestEffort], anchor_weights: list[float]) -> FadeFit | None:
