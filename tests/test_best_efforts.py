@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from zone2.best_efforts import (
-    BESTS_COLUMNS, MAX_SPEED_MS, best_effort_times, per_activity_bests, personal_records, rank_bests,
+    BESTS_COLUMNS, MAX_SPEED_MS, activity_efforts, best_effort_times, per_activity_bests, personal_records, rank_bests,
     recent_best_efforts, sport_distances, stream_best_efforts, summary_name,
 )
 from zone2.utils import SportCategory
@@ -175,6 +175,19 @@ def test_personal_records_take_the_fastest_and_the_earliest_on_a_tie():
     records = personal_records(bests, sport_distances(SportCategory.RUNNING))
     assert [(r["label"], r["time_s"], r["activity_id"]) for r in records] == [("1K", 200.0, 2), ("5K", 1100.0, 3)]
     assert records[0]["date"] == "2026-05-02 00:00:00+00:00"
+
+
+def test_an_effort_is_the_fastest_since_the_last_earlier_one_that_beat_it():
+    bests = bests_frame(best(1, "2019-05-01", 10000, 2300.0), best(2, "2021-03-01", 10000, 2350.0),
+                        best(3, "2024-06-01", 10000, 2500.0), best(4, "2026-12-01", 10000, 2400.0),
+                        best(4, "2026-12-01", 5000, 1180.0), best(5, "2027-01-01", 10000, 2200.0))
+    five_k, ten_k = activity_efforts(bests, 4, sport_distances(SportCategory.RUNNING))
+    # The slower 2024 run doesn't count; the 2021 one was the last faster
+    assert (ten_k["label"], ten_k["time_s"]) == ("10K", 2400.0)
+    assert (ten_k["last_faster"]["activity_id"], ten_k["last_faster"]["date"][:10]) == (2, "2021-03-01")
+    assert five_k["last_faster"] is None
+    # A later, faster effort doesn't take a record away from the run that set it
+    assert activity_efforts(bests, 1, sport_distances(SportCategory.RUNNING))[0]["last_faster"] is None
 
 
 def test_ranked_bests_order_by_distance_then_time_then_activity_order():

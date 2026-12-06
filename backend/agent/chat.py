@@ -102,19 +102,19 @@ def _logged(part: ToolCallPart) -> str:
     return f"**{entry.get('title', '')}**\n\n{entry.get('body') or ''}".strip()
 
 
-def _silent_review(result: AgentRunResult[Output]) -> str | None:
-    """What a turn logged, when it stopped for a yes without a word: the model writes its message
-    once its tools have answered, and a write waiting for a yes hasn't."""
-    if not isinstance(result.output, DeferredToolRequests):
-        return None
-    logged = None
+def _words(result: AgentRunResult[Output]) -> str | None:
+    """The turn's words; without any, as when a turn that stopped for a yes didn't get them
+    (agent._words_for_writes), what it logged."""
+    written, logged = [], None
     for message in result.new_messages():
         for part in message.parts:
             if isinstance(message, ModelResponse) and isinstance(part, TextPart) and part.content.strip():
-                return None
+                written.append(part.content)
             if isinstance(part, ToolCallPart) and part.tool_name == "log_entry":
                 logged = _logged(part)
-    return logged
+    if written:
+        return "\n\n".join(written)
+    return logged if isinstance(result.output, DeferredToolRequests) else None
 
 
 def sse(event: dict[str, Any]) -> str:
@@ -133,8 +133,10 @@ async def stream(z2: Zone2, *, conversation_id: str, page: str | None, message: 
     started = time.monotonic()
     tool_started: dict[str, float] = {}
     tool_times: list[str] = []
+    streamed = False
 
     async def relay(ctx: RunContext[AgentDeps], stream_events: AsyncIterable[AgentStreamEvent]) -> None:
+        nonlocal streamed
         async for event in stream_events:
             if isinstance(event, FunctionToolCallEvent):
                 tool_started[event.part.tool_call_id] = time.monotonic()
@@ -146,10 +148,12 @@ async def stream(z2: Zone2, *, conversation_id: str, page: str | None, message: 
                 if event.part.tool_name == "open_page" and isinstance(event.part, ToolReturnPart):
                     await events.put({"type": "open", "path": event.part.content})
             elif isinstance(event, PartStartEvent) and isinstance(event.part, TextPart) and event.part.content:
+                streamed = True
                 await events.put({"type": "text", "delta": event.part.content})
             elif isinstance(event, PartStartEvent) and isinstance(event.part, ThinkingPart):
                 await events.put({"type": "thinking"})
             elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta) and event.delta.content_delta:
+                streamed = True
                 await events.put({"type": "text", "delta": event.delta.content_delta})
 
     results = DeferredToolResults(approvals={
@@ -167,8 +171,9 @@ async def stream(z2: Zone2, *, conversation_id: str, page: str | None, message: 
                                         model=model, surface="chat", on_events=relay)
             logger.info("Coach turn took %.1fs on %s: %d model requests; tools: %s", time.monotonic() - started,
                         model, result.usage.requests, ", ".join(tool_times) or "none")
-            if (logged := _silent_review(result)) is not None:
-                await events.put({"type": "text", "delta": logged})
+            # Words written after the run, for writes waiting for a yes, didn't stream
+            if not streamed and (words := _words(result)):
+                await events.put({"type": "text", "delta": words})
             await events.put({"type": "done", "turn": _turn(result, conversation_id)})
         except ModelAPIError as e:
             await events.put({"type": "error", "detail": model_error(e, model)})
@@ -183,20 +188,26 @@ async def stream(z2: Zone2, *, conversation_id: str, page: str | None, message: 
 
 
 REVIEW_PROMPT = """{mark}After your {kind}: {name}
-The athlete isn't here: z2 just synced activity {activity_id} ({name}, {when}), which fulfils the \
-planned session {session_id} ("{title}" on {date}{plan}). Review it the way you review a session, and \
-log the review. Then write it to them as your message, which they'll read later: the verdict first, \
-then the one or two numbers that matter, in a few lines. If the session is a plan's checkpoint, apply \
-its rule, looking up any metric it names, and propose record_checkpoint and any change the rule calls \
-for as write calls, with your message: they wait for the athlete's yes. Change nothing else, and ask \
-nothing."""
+The athlete isn't here: z2 just synced activity {activity_id} ({name}, {when}), which {what}. Review it \
+the way you review a session, and log the review. Then write it to them as your message, which they'll \
+read later: the verdict first, then the one or two numbers that matter, in a few lines. If the session \
+is a plan's checkpoint, apply its rule, looking up any metric it names, and propose record_checkpoint \
+and any change the rule calls for as write calls, with your message. If the race is a plan's goal, \
+close the block as coaching-a-block says after the race, proposing the plan's close as a write call \
+with your message. Writes wait for the athlete's yes. Change nothing else, and ask nothing."""
 KIND = {SportCategory.RUNNING: "run", SportCategory.WALKING: "walk", SportCategory.CYCLING: "ride",
         SportCategory.SWIMMING: "swim"}
 
 
-async def review(z2: Zone2, activity_id: int, session: dict[str, Any], queued_at: str) -> ReviewStatus:
-    """The coach's review of a new activity against the planned session it fulfils, left in
-    the conversation for the athlete to read later. Writes it proposes wait for their yes.
+def _plan(of: dict[str, Any]) -> str:
+    return f", plan {of['plan_id']} ({of['plan_name']})" if of.get("plan_id") else ""
+
+
+async def review(z2: Zone2, activity_id: int, queued_at: str, *, session: dict[str, Any] | None = None,
+                 race: dict[str, Any] | None = None) -> ReviewStatus:
+    """The coach's review of a new activity against the planned session it fulfils, or the race
+    of the race calendar it is (one of the two is given), left in the conversation for the
+    athlete to read later. Writes it proposes wait for their yes.
     Skipped when the athlete had it reviewed in the chat since it was queued; QUEUED again
     while writes wait for their yes, since a turn now would answer them with a no."""
     # The message whose sync queued this activity is often the athlete asking about it
@@ -209,11 +220,15 @@ async def review(z2: Zone2, activity_id: int, session: dict[str, Any], queued_at
             return ReviewStatus.QUEUED
     started = time.monotonic()
     row = z2.strava_activities_cache.get_activity_by_id(activity_id)
+    if session is not None:
+        what = f'fulfils the planned session {session["id"]} ("{session["title"]}" on {session["date"]}{_plan(session)})'
+    elif race is not None:
+        what = f'is the race {race["id"]} ({race["name"]} on {race["date"]}{_plan(race)})'
+    else:
+        raise ValueError("A review needs the session or the race the activity is")
     prompt = REVIEW_PROMPT.format(
         mark=conversations.EVENT_MARK, kind=KIND.get(get_sport_category(row.get("sport_type")), "session"),
-        name=row.get("name"), activity_id=activity_id, when=str(row.get("start_date_local"))[:16],
-        session_id=session["id"], title=session["title"], date=session["date"],
-        plan=f", plan {session['plan_id']} ({session['plan_name']})" if session.get("plan_id") else "",
+        name=row.get("name"), activity_id=activity_id, when=str(row.get("start_date_local"))[:16], what=what,
     )
     async with connect_db() as db:
         model = await preferences.model(db)
@@ -228,7 +243,7 @@ async def review(z2: Zone2, activity_id: int, session: dict[str, Any], queued_at
 def transcript(messages: list[ModelMessage], starts: set[int]) -> list[dict[str, Any]]:
     """The conversation as the panel shows it: your words, the agent's, the tools between,
     and where each session after the first began (`starts`, indices into `messages`). A turn
-    that stopped for a yes without a word shows the review it logged instead (_silent_review)."""
+    that stopped for a yes without a word shows the review it logged instead (_words)."""
     out: list[dict[str, Any]] = []
     said, logged = False, None
 

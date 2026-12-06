@@ -73,6 +73,14 @@ async def race_of(db: aiosqlite.Connection, plan: dict) -> dict | None:
     return row_dict(row) if row else None
 
 
+async def plan_of_race(db: aiosqlite.Connection, race_event_id: int) -> dict | None:
+    """The plan whose goal the race is, the latest when several were."""
+    row = await (await db.execute(
+        "SELECT * FROM training_plans WHERE race_event_id = ? ORDER BY id DESC LIMIT 1", (race_event_id,),
+    )).fetchone()
+    return plan_dict(row) if row else None
+
+
 async def checkpoints(db: aiosqlite.Connection, plan_id: int) -> list[dict]:
     rows = await (await db.execute(
         "SELECT * FROM plan_checkpoints WHERE plan_id = ? ORDER BY date, id", (plan_id,),

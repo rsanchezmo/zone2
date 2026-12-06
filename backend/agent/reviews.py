@@ -1,7 +1,8 @@
 """The coach's own reviews of new activities. A sync queues each new activity; a worker reviews
-the ones that fulfil a planned session, one coach turn each, as a message in the chat the athlete
-reads later, and any change it proposes waits for their yes. The robot counts each review until
-the athlete sees it, like any other turn of the coach's (message_store.unread)."""
+the ones that fulfil a planned session or are a race of the race calendar, one coach turn each,
+as a message in the chat the athlete reads later, and any change it proposes waits for their yes.
+The robot counts each review until the athlete sees it, like any other turn of the coach's
+(message_store.unread)."""
 
 import asyncio
 import logging
@@ -15,7 +16,7 @@ import pandas as pd
 
 from backend.agent import load_module, preferences
 from backend.db import DB_PATH, connect_db
-from backend.services import session_scores
+from backend.services import plans, races, session_scores
 from backend.services import sessions as planned_sessions
 from zone2.core import Zone2
 from zone2.utils import SportCategory, get_sport_category
@@ -37,7 +38,7 @@ REVIEWED_OUTSIDE_PLANS = {SportCategory.RUNNING, SportCategory.WALKING, SportCat
 class ReviewStatus(StrEnum):
     QUEUED = "queued"
     DONE = "done"
-    SKIPPED = "skipped"  # no planned session worth a review, already reviewed, or no key for the coach's model
+    SKIPPED = "skipped"  # no planned session or race worth a review, already reviewed, or no key for the coach's model
     FAILED = "failed"
 
 
@@ -85,13 +86,33 @@ async def _planned_session(z2: Zone2, db: aiosqlite.Connection, activity_id: int
     return next((s for s, a in matches if a.get("id") == activity_id), None)
 
 
+async def _race(z2: Zone2, db: aiosqlite.Connection, activity_id: int) -> dict | None:
+    """The race of the race calendar the activity is, if any, with the plan it was the goal of
+    (`plan_id`, `plan_name`)."""
+    if activity_id not in z2.strava_analytics.race_activity_ids:
+        return None
+    row = z2.strava_activities_cache.get_activity_by_id(activity_id)
+    if row is None:
+        return None
+    day = pd.Timestamp(row["start_date_local"]).date().isoformat()
+    sport = get_sport_category(row.get("sport_type"))
+    race = next((r for r in await races.races_between(db, day, day) if get_sport_category(r["sport_type"]) == sport),
+                None)
+    if race is None:
+        return None
+    plan = await plans.plan_of_race(db, race["id"])
+    return {**race, "plan_id": plan["id"] if plan else None, "plan_name": plan["name"] if plan else None}
+
+
 async def _set(db: aiosqlite.Connection, activity_id: int, status: ReviewStatus) -> None:
     await db.execute("UPDATE agent_reviews SET status = ?, done_at = datetime('now') WHERE activity_id = ?",
                      (status, activity_id))
     await db.commit()
 
 
-def _worth_reviewing(session: dict | None) -> bool:
+def _worth_reviewing(session: dict | None, race: dict | None = None) -> bool:
+    if race is not None:
+        return True
     return session is not None and (session.get("plan_id") is not None
                                     or get_sport_category(session.get("sport_type")) in REVIEWED_OUTSIDE_PLANS)
 
@@ -99,12 +120,13 @@ def _worth_reviewing(session: dict | None) -> bool:
 async def _review(z2: Zone2, activity_id: int, queued_at: str) -> None:
     async with connect_db() as db:
         session = await _planned_session(z2, db, activity_id)
-        if not _worth_reviewing(session) or not preferences.has_key(await preferences.model(db)):
+        race = await _race(z2, db, activity_id) if session is None else None
+        if not _worth_reviewing(session, race) or not preferences.has_key(await preferences.model(db)):
             await _set(db, activity_id, ReviewStatus.SKIPPED)
             return
     try:
         chat = await load_module("chat")
-        status = await chat.review(z2, activity_id, session, queued_at)
+        status = await chat.review(z2, activity_id, queued_at, session=session, race=race)
     except Exception:
         logger.exception("The coach's review of activity %s failed", activity_id)
         status = ReviewStatus.FAILED

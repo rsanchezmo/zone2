@@ -19,7 +19,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 import backend.db as calendar_db
 from backend.agent import chat, conversations, message_store
-from backend.agent.agent import run_turn
+from backend.agent.agent import WRITE_YOUR_MESSAGE, run_turn
 from backend.agent.tools import AgentDeps
 
 CID = "coach"
@@ -338,6 +338,8 @@ def stub_agent() -> Agent[AgentDeps, str | DeferredToolRequests]:
         texts = [p.content for p in last.parts if isinstance(p, UserPromptPart)]
         if any("plan" in t for t in texts):
             return ModelResponse(parts=[ToolCallPart(WRITE, {"day": "2027-03-01"}, tool_call_id=f"w-{len(messages)}")])
+        if WRITE_YOUR_MESSAGE in texts:
+            return ModelResponse(parts=[TextPart("Monday's session goes in once you say yes.")])
         returns = [p for p in last.parts if isinstance(p, ToolReturnPart)]
         return ModelResponse(parts=[TextPart(f"done: {returns[0].content}" if returns else "hello")])
 
@@ -359,6 +361,12 @@ def test_turns_through_the_agent_store_approvals_and_usage(db_path: Path, run) -
     asked = run(lambda db: turn(db, prompt="plan friday"))
     assert isinstance(asked.output, DeferredToolRequests)
     call_id = asked.output.approvals[0].tool_call_id
+    # It stopped for a yes without a word: one more request wrote them, kept with the write call
+    asking = asked.new_messages()[-1]
+    assert [type(p) for p in asking.parts] == [TextPart, ToolCallPart] and asked.usage.requests == 2
+    shown = run(lambda db: chat.history(db, CID))["messages"]
+    assert shown[-2:] == [{"role": "agent", "text": "Monday's session goes in once you say yes."},
+                          {"role": "tool", "tool": WRITE}]
     assert row_ids(db_path)[:len(ids)] == ids
     assert [p["id"] for p in run(lambda db: chat.history(db, CID))["pending"]] == [call_id]
 

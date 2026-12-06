@@ -9,8 +9,9 @@ import numpy as np
 from zone2.activities_cache import StravaActivitiesCache
 from zone2.clock import Clock
 from zone2.best_efforts import (
-    BESTS_COLUMNS, RECORD_SPORTS, BestEffort, PersonalRecord, RankedBests, per_activity_bests,
-    personal_records, rank_bests, recent_best_efforts, sport_distances, stream_best_efforts, summary_name,
+    BESTS_COLUMNS, RECORD_SPORTS, ActivityEffort, BestEffort, PersonalRecord, RankedBests, activity_efforts,
+    per_activity_bests, personal_records, rank_bests, recent_best_efforts, sport_distances, stream_best_efforts,
+    summary_name,
 )
 from zone2.drift import DRIFT_VERSION, HeartRateDrift, heart_rate_drift
 from zone2.hr_recovery import HR_RECOVERY_VERSION, HeartRateRecovery, heart_rate_recovery
@@ -316,6 +317,13 @@ class StravaAnalytics:
             if records:
                 result[category] = records
         return result
+
+    def activity_best_efforts(self, activity_id: int, sport_category: SportCategory) -> list[ActivityEffort]:
+        """best_efforts.activity_efforts of one activity of the sport."""
+        if sport_category not in self.RECORD_SPORTS:
+            return []
+        return activity_efforts(self._get_per_activity_bests_df(sport_category), activity_id,
+                                sport_distances(sport_category))
 
     def _get_per_activity_bests_df(self, sport_category: SportCategory) -> pd.DataFrame:
         """The sport's per-activity best efforts (best_efforts.per_activity_bests),

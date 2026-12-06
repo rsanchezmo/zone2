@@ -1,10 +1,11 @@
-"""The coach's reviews after a sync and what its tools show around them: which sessions get a
-review, a review that waits for the athlete's pending writes or that the chat already gave, the
+"""The coach's reviews after a sync and what its tools show around them: which sessions and races
+get a review, a review that waits for the athlete's pending writes or that the chat already gave, the
 rep numbers of a session with laps, and last night's HRV against its band. Against a throwaway
 calendar database; no model runs, and every activity and message is made up."""
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
@@ -12,7 +13,7 @@ from pydantic_ai import ModelRequest, ModelResponse, TextPart, ToolCallPart, Too
 import backend.db as calendar_db
 from backend.agent import chat, conversations, message_store, reviews
 from backend.agent.reviews import ReviewStatus
-from backend.agent.tools import _hr_recovery
+from backend.agent.tools import _effort, _hr_recovery
 from backend.services import coach_log
 from backend.services.briefing import _hrv
 
@@ -45,7 +46,7 @@ def _log_review(created_at: str) -> None:
 
 def _review() -> ReviewStatus:
     # z2 is only read once the review runs, which these cases never reach
-    return asyncio.run(chat.review(None, ACTIVITY, SESSION, QUEUED_AT))  # type: ignore[arg-type]
+    return asyncio.run(chat.review(None, ACTIVITY, QUEUED_AT, session=SESSION))  # type: ignore[arg-type]
 
 
 def test_only_sessions_the_coach_can_judge_get_a_review():
@@ -53,6 +54,26 @@ def test_only_sessions_the_coach_can_judge_get_a_review():
     assert reviews._worth_reviewing({**SESSION, "sport_type": "WeightTraining"})
     assert not reviews._worth_reviewing({**SESSION, "sport_type": "WeightTraining", "plan_id": None})
     assert not reviews._worth_reviewing(None)
+    assert reviews._worth_reviewing(None, {"id": 3, "name": "Harbour 10K"})
+
+
+def test_a_race_without_a_planned_session_is_found_with_the_plan_it_ends(db_path: Path):
+    asyncio.run(_execute("INSERT INTO race_events (id, name, date, sport_type, distance_km) "
+                         "VALUES (3, 'Harbour 10K', '2027-03-07', 'Run', 10)", ()))
+    asyncio.run(_execute("INSERT INTO training_plans (id, name, race_event_id, start_date, end_date) "
+                         "VALUES (1, 'Spring 10K', 3, '2027-01-25', '2027-03-07')", ()))
+    activities = {ACTIVITY: {"id": ACTIVITY, "sport_type": "Run", "start_date_local": "2027-03-07 10:00:00"},
+                  43: {"id": 43, "sport_type": "Run", "start_date_local": "2027-03-07 09:40:00"}}
+    z2 = SimpleNamespace(strava_analytics=SimpleNamespace(race_activity_ids=frozenset({ACTIVITY})),
+                         strava_activities_cache=SimpleNamespace(get_activity_by_id=activities.get))
+
+    async def race(activity_id: int) -> dict | None:
+        async with calendar_db.connect_db() as db:
+            return await reviews._race(z2, db, activity_id)  # type: ignore[arg-type]
+    found = asyncio.run(race(ACTIVITY))
+    assert (found["id"], found["plan_id"], found["plan_name"]) == (3, 1, "Spring 10K")
+    # The warm-up that morning isn't the race
+    assert asyncio.run(race(43)) is None
 
 
 def test_a_review_waits_while_the_athlete_has_writes_to_answer(db_path: Path):
@@ -109,6 +130,15 @@ def test_with_laps_a_reps_numbers_come_from_its_laps_only():
         {"drop_30": 15, "drop_60": 29, "recovery": "1:54", "jogged": True}]
     alone = _hr_recovery(MEASURED, laps=False)["reps"][0]
     assert (alone["time"], alone["pace"], alone["peak_hr"]) == ("8:00", "4:00 /km", 182)
+
+
+def test_a_best_effort_says_since_when_it_is_the_fastest():
+    beaten = {"distance_m": 10000, "label": "10K", "time_s": 2400.0, "last_faster": {
+        "distance_m": 10000, "label": "10K", "time_s": 2350.0, "activity_id": 2, "activity_name": "Old 10K",
+        "date": "2021-03-01 09:00:00+00:00"}}
+    assert _effort(beaten) == {"distance": "10K", "time": "40:00",
+                               "last_faster": {"date": "2021-03-01", "time": "39:10", "activity": "Old 10K"}}
+    assert _effort({**beaten, "last_faster": None}) == {"distance": "10K", "time": "40:00", "record": True}
 
 
 @pytest.mark.parametrize(("last_night", "verdict"), [(41, "below"), (44, "within"), (54, "above")])

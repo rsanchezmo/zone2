@@ -78,6 +78,14 @@ class PersonalRecord(TypedDict):
     date: str
 
 
+class ActivityEffort(TypedDict):
+    distance_m: int
+    label: str
+    time_s: float
+    # The latest effort before it that was faster at its distance; None: none was, a record
+    last_faster: PersonalRecord | None
+
+
 class BestEffort(TypedDict):
     distance_m: int
     time_s: float
@@ -253,6 +261,29 @@ def personal_records(bests: pd.DataFrame, distances: Distances) -> list[Personal
             "date": str(r["date"]),
         })
     return records
+
+
+def activity_efforts(bests: pd.DataFrame, activity_id: int, distances: Distances) -> list[ActivityEffort]:
+    """The activity's best effort at each of `distances` that it has, with the latest
+    earlier effort faster than it: what makes it the fastest since then."""
+    own = bests[bests["activity_id"] == activity_id]
+    efforts: list[ActivityEffort] = []
+    for target_m, label in distances:
+        mine = own[own["distance_m"] == target_m]
+        if mine.empty:
+            continue
+        effort = mine.iloc[0]
+        faster = bests[(bests["distance_m"] == target_m) & (bests["date"] < effort["date"])
+                       & (bests["time_s"] < effort["time_s"])]
+        last = None
+        if not faster.empty:
+            r = faster.loc[faster["date"].idxmax()]
+            last = PersonalRecord(distance_m=target_m, label=label, time_s=float(r["time_s"]),
+                                  activity_id=int(r["activity_id"]), activity_name=r["activity_name"],
+                                  date=str(r["date"]))
+        efforts.append({"distance_m": target_m, "label": label, "time_s": float(effort["time_s"]),
+                        "last_faster": last})
+    return efforts
 
 
 def rank_bests(bests: pd.DataFrame) -> RankedBests:

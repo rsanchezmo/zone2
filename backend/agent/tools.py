@@ -40,6 +40,7 @@ from backend.services.resting_hr import resolve_resting_hr
 from backend.services.sessions import NewSession, Schedule, SessionChanges
 from backend.services.workout_library import NewWorkout, WorkoutChanges
 from backend.services.zones import resolve_hr_zones
+from zone2.best_efforts import ActivityEffort
 from zone2.core import Zone2
 from zone2.drift import heart_rate_drift
 from zone2.hr_recovery import heart_rate_recovery
@@ -279,6 +280,13 @@ def _lap_name(lap: dict[str, Any]) -> dict[str, str]:
     return {} if re.fullmatch(r"Lap \d+", name) else {"name": name}
 
 
+def _effort(effort: ActivityEffort) -> dict[str, Any]:
+    last = effort["last_faster"]
+    return {"distance": effort["label"], "time": _hms(effort["time_s"]),
+            **({"last_faster": {"date": last["date"][:10], "time": _hms(last["time_s"]),
+                                "activity": last["activity_name"]}} if last else {"record": True})}
+
+
 def _hr_recovery(result: dict[str, Any], laps: bool) -> dict[str, Any]:
     """The HR drop after each rep. With workout laps, a rep's time, pace and peak HR come from
     its laps only: these reps are found in the streams, their edges a few seconds off the laps',
@@ -301,9 +309,11 @@ def _hr_recovery(result: dict[str, Any], laps: bool) -> dict[str, Any]:
 @read_tools.tool
 async def activity_detail(ctx: RunContext[AgentDeps], activity_id: int) -> dict[str, Any]:
     """One activity in depth: description, per-km splits, laps (the reps of intervals: read
-    each rep's time, pace and HR from them), best efforts, for runs HR drift (decoupling), the HR
-    drop after each rep and stops, and its Garmin cost: body battery used, recovery time, the
-    night after. `indoor` marks a treadmill run, whose pace and distance are unreliable."""
+    each rep's time, pace and HR from them), best efforts (each with the last earlier effort that
+    was faster, so the run is the fastest since then, or `record` when none was), for runs HR
+    drift (decoupling), the HR drop after each rep and stops, and its Garmin cost: body battery
+    used, recovery time, the night after. `indoor` marks a treadmill run, whose pace and distance
+    are unreliable."""
     cache = ctx.deps.z2.strava_activities_cache
     row = await asyncio.to_thread(cache.get_activity_by_id, activity_id, include_detail=True)
     if row is None:
@@ -328,8 +338,11 @@ async def activity_detail(ctx: RunContext[AgentDeps], activity_id: int) -> dict[
          "avg_hr": _num(lap.get("average_heartrate")), "max_hr": _num(lap.get("max_heartrate"))}
         for lap in laps
     ]
-    detail["best_efforts"] = [
-        {"name": e.get("name"), "time": _hms(e.get("moving_time"))} for e in _json(row.get("best_efforts")) or []
+    efforts = await asyncio.to_thread(ctx.deps.z2.strava_analytics.activity_best_efforts, activity_id,
+                                      get_sport_category(sport_type))
+    # z2's own efforts, from the streams, are the ones records count; without streams, Strava's
+    detail["best_efforts"] = [_effort(e) for e in efforts] or [
+        {"distance": e.get("name"), "time": _hms(e.get("moving_time"))} for e in _json(row.get("best_efforts")) or []
     ]
     if get_sport_category(sport_type) == SportCategory.RUNNING:
         streams = await asyncio.to_thread(cache.get_streams, activity_id)

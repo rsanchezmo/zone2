@@ -3,17 +3,19 @@ loads when a question needs them."""
 
 import asyncio
 import dataclasses
+import logging
 from collections import defaultdict
 from decimal import Decimal
 from pathlib import Path
 
 from pydantic_ai import (
-    Agent, AgentRunResult, DeferredToolRequests, DeferredToolResults, FunctionToolset, RunContext, ToolDenied,
-    capture_run_messages,
+    Agent, AgentRunResult, DeferredToolRequests, DeferredToolResults, FunctionToolset, ModelMessage, ModelRequest,
+    ModelResponse, RunContext, TextPart, ToolDenied, ToolReturnPart, UserPromptPart, capture_run_messages,
 )
 from pydantic_ai.agent import EventStreamHandler
 from pydantic_ai.capabilities import Capability
-from pydantic_ai.models import Model
+from pydantic_ai.direct import model_request
+from pydantic_ai.models import Model, ModelRequestParameters, infer_model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness import Skills
@@ -25,6 +27,8 @@ from backend.agent.tools import (
 )
 from backend.config import settings
 from backend.services import plans
+
+logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).parent
 INSTRUCTIONS = (HERE / "instructions.md").read_text()
@@ -135,6 +139,43 @@ def build_agent(model: str | Model | None = None) -> Agent[AgentDeps, Output]:
     )
 
 
+# What a write waiting for a yes answers the model asked for the words its turn left out
+AWAITING_YES = "Not run yet: the athlete sees it as a card beside your message, and it runs on their yes."
+WRITE_YOUR_MESSAGE = ("Your writes wait for the athlete's yes. Write your message for this turn now, as your "
+                      "instructions say: they read it beside the cards.")
+
+
+def _said(messages: list[ModelMessage]) -> bool:
+    return any(isinstance(m, ModelResponse) and isinstance(p, TextPart) and p.content.strip()
+               for m in messages for p in m.parts)
+
+
+async def _words_for_writes(result: AgentRunResult[Output], model: str | Model,
+                            model_settings: ModelSettings | None) -> None:
+    """Give a turn that stopped for a yes without a word its words. The model writes its message
+    once its tools have answered, and a write waiting for a yes hasn't, so one more request
+    without tools answers the writes with AWAITING_YES; its text joins the response that asked for
+    them, as if written with them, and is stored with the turn."""
+    assert isinstance(result.output, DeferredToolRequests)
+    messages = result.all_messages()
+    asking = next(m for m in reversed(messages) if isinstance(m, ModelResponse))
+    instructions = next((m.instructions for m in reversed(messages)
+                         if isinstance(m, ModelRequest) and m.instructions is not None), None)
+    waiting = [ToolReturnPart(c.tool_name, AWAITING_YES, tool_call_id=c.tool_call_id) for c in result.output.approvals]
+    # The writes' answers join those of the reads the same response asked for, if they came back
+    answered = messages[-1].parts if isinstance(messages[-1], ModelRequest) else []
+    history = messages[:-1] if answered else messages
+    ask = ModelRequest(parts=[*answered, *waiting, UserPromptPart(WRITE_YOUR_MESSAGE)], instructions=instructions)
+    target = model if isinstance(model, Model) else infer_model(model)
+    params = ModelRequestParameters(allow_text_output=True)
+    response = await model_request(target, target.prepare_messages([*history, ask], params),
+                                   model_settings=model_settings, model_request_parameters=params)
+    result.usage.incr(response.usage)
+    result.usage.requests += 1
+    if words := "".join(p.content for p in response.parts if isinstance(p, TextPart)).strip():
+        asking.parts = [TextPart(words), *asking.parts]
+
+
 async def run_turn(
     agent: Agent[AgentDeps, Output],
     deps: AgentDeps,
@@ -178,6 +219,11 @@ async def run_turn(
                 if messages:
                     await conversations.save(deps.db, turn, messages)
                 raise
+        if isinstance(result.output, DeferredToolRequests) and not _said(result.new_messages()):
+            try:
+                await _words_for_writes(result, model or agent.model, model_settings)
+            except Exception:
+                logger.exception("The words for a turn waiting for a yes failed")
         await conversations.save(deps.db, turn, result.all_messages())
     if record:
         spent = result.usage

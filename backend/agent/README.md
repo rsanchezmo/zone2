@@ -42,8 +42,9 @@ Nothing else combines the whole loop: plan by conversation, write to the calenda
   - After a write, the agent tells the frontend which data changed and the page refreshes. It can also open a page ("show me that run").
 - **One conversation, typed or dictated.**
   - A message sent when Strava or Garmin last synced over 15 minutes ago syncs them first. The reply waits for Strava (a step, up to 20 seconds), so the coach sees the run you just finished. Garmin's sync is slower (10–20 s on the Pi), so it runs alongside and only the tools that read Garmin wait for it. Opening the chat starts both syncs, so a message typed meanwhile finds them done, or waits only for the rest. Each turn logs its timings: the sync, each tool and the model requests.
-  - After each sync, the coach reviews every new activity that fulfils a planned session (`reviews.py`: a queue in `agent_reviews` and a worker), as a message in the chat marked "After your run". Gym and other sessions outside a plan get none, since their data says nothing the coach can judge. A review waits for the athlete's turn to end and is skipped when the chat reviewed the activity meanwhile; while writes wait for a yes it stays queued, since a turn would answer them with a no. A checkpoint's result and any change its rule calls for come as approval cards. `POST /api/agent/review/{id}` reviews an activity again.
+  - After each sync, the coach reviews every new activity that fulfils a planned session or is a race of the race calendar (`reviews.py`: a queue in `agent_reviews` and a worker), as a message in the chat marked "After your run". Gym and other sessions outside a plan get none, since their data says nothing the coach can judge. A review waits for the athlete's turn to end and is skipped when the chat reviewed the activity meanwhile; while writes wait for a yes it stays queued, since a turn would answer them with a no. A checkpoint's result and any change its rule calls for come as approval cards, and so does closing a plan after its goal race. `POST /api/agent/review/{id}` reviews an activity again.
   - Turns run on their own with their own connection, so closing the panel or locking the phone doesn't cancel one. A new message while writes wait for a yes answers them with a no.
+  - A model writes its message once its tools have answered, and a write waiting for a yes hasn't, so a turn that stops for one often has no words. `run_turn` then makes one more request without tools, the writes answered as waiting (`_words_for_writes`), and keeps its text with the write calls, as if written with them.
   - The robot counts the coach's turns you haven't seen, replies and reviews alike, one waiting for a yes too (`message_store.unread`, against the last message id you saw, so every device agrees). Opening the chat, or a turn ending while it's open on screen, marks them seen.
   - The app keeps a single conversation. The model sees only its current session: a message after a 30-minute pause starts fresh, with the last few exchanges carried over, plus the notes and the coach's log.
   - Talking is a way of typing, not a second agent: hold the mic and your words appear in the box as you speak (`gpt-live-transcribe` over a Realtime session the backend opens, so the key stays on the server). Let go and the text stays there for you to fix and send; replies are text.
@@ -66,7 +67,7 @@ Nothing else combines the whole loop: plan by conversation, write to the calenda
 - **Coaching know-how lives in guides.**
   - Guides are playbooks the agent loads only when a question needs them:
     - building a race block with checkpoints;
-    - coaching it week to week (briefing and reviewing key sessions);
+    - coaching it week to week (briefing and reviewing key sessions) and closing it after the race;
     - moving sessions without stacking hard days;
     - designing intervals;
     - reading z2's metrics and their caveats.
@@ -86,7 +87,7 @@ backend/agent/
   coverage.py       street coverage and routes: cities, areas, routes, loops, and their writes (the coverage capability)
   guides/           coaching playbooks, one SKILL.md folder each, loaded on demand (pydantic-ai-harness Skills)
   chat.py           the chat panel's turns: the reply, the tools used and the writes waiting for a yes, as JSON
-  reviews.py        the coach's reviews of new activities that fulfil a planned session: a queue in agent_reviews and a worker
+  reviews.py        the coach's reviews of new activities that fulfil a planned session or are a race: a queue in agent_reviews and a worker
   notes.py          what it keeps about the athlete (preferences, baselines, sensor changes), in every turn, and each plan's agreements
   conversations.py  the conversation as Pydantic AI messages: the session a turn continues, its recap, pages for the chat
   message_store.py  the messages in calendar.db (agent_messages), a row each, so a turn appends, and the turns not seen yet; imports nothing from Pydantic AI
