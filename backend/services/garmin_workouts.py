@@ -141,8 +141,19 @@ def segment_steps(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return steps
 
 
+def _canonical(value: Any) -> Any:
+    """Numbers as floats, so a distance stored as 5 and one as 5.0 are the same step."""
+    if isinstance(value, dict):
+        return {k: _canonical(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical(v) for v in value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return round(float(value), 6)
+    return value
+
+
 def steps_hash(steps: list[dict[str, Any]]) -> str:
-    return hashlib.sha1(json.dumps(steps, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha1(json.dumps(_canonical(steps), sort_keys=True).encode()).hexdigest()
 
 
 # ── Reading Garmin's workouts back ───────────────────────────────────────

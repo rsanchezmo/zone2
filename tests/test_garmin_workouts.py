@@ -79,6 +79,9 @@ def test_steps_hash_identifies_the_same_steps():
     assert steps_hash(segment_steps(reordered)) == steps_hash(segment_steps(INTERVALS))
     longer = [*INTERVALS[:2], {"type": "cooldown", "distance_km": 3.0}]
     assert steps_hash(segment_steps(longer)) != steps_hash(segment_steps(INTERVALS))
+    whole = [{**seg, **{k: int(v) for k, v in seg.items() if isinstance(v, float) and v.is_integer()}}
+             for seg in INTERVALS]
+    assert steps_hash(segment_steps(whole)) == steps_hash(segment_steps(INTERVALS))
 
 
 def test_workout_name():
