@@ -15,7 +15,8 @@ export function saveBlob(blob: Blob, filename: string): void {
   link.href = URL.createObjectURL(blob)
   link.download = filename
   link.click()
-  URL.revokeObjectURL(link.href)
+  // Safari reads the URL after click() returns, so revoking it at once can cancel the download.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
 }
 
 /** Fetch `url` and trigger a browser download as `filename`, reporting the

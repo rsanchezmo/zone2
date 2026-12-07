@@ -8,7 +8,7 @@ const ACTIVITY_QUERY_KEYS = [
   'sport-totals', 'weekly-totals', 'race-predictions', 'race-predictions-history',
   'relative-effort-weekly', 'fitness-form', 'briefing', 'gear', 'cache-completeness',
   'session-scores', 'activity-score', 'plan-accomplishment', 'goal-progress',
-  'coach-plans', 'coach-plan',
+  'coach-plans', 'coach-plan', 'year-poster',
 ] as const;
 
 /** Refetch what a sync or a re-fetched activity can change, and nothing else: an unfiltered

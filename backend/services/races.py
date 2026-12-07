@@ -43,25 +43,28 @@ class NewRace(RaceChanges):
 RACE_DISTANCE_TOLERANCE = 0.25
 
 
+def race_activity(activities: pd.DataFrame, day: str, sport_type: str, distance_km: float | None) -> int | None:
+    """The activity of a race event on `day` (YYYY-MM-DD): the one that day of the
+    event's sport whose distance is closest to the event's."""
+    same_day = activities[activities['start_date_local'].dt.strftime('%Y-%m-%d') == day]
+    candidates = same_day[same_day['sport_type'].map(get_sport_category) == get_sport_category(sport_type)]
+    if distance_km:
+        off = (candidates['distance'] / 1000 - distance_km).abs()
+        candidates = candidates[off <= RACE_DISTANCE_TOLERANCE * distance_km]
+        off = off[candidates.index]
+    else:
+        off = -candidates['distance']   # no distance given: the longest that day
+    if candidates.empty:
+        return None
+    return int(candidates.loc[off.idxmin(), 'id'])
+
+
 def race_activity_ids(activities: pd.DataFrame, events: list[tuple[str, str, float | None]]) -> frozenset[int]:
-    """The activity of each race event (date, sport_type, distance_km): the one
-    that day of the event's sport whose distance is closest to the event's."""
+    """The activity of each race event (date, sport_type, distance_km)."""
     if activities.empty or not events:
         return frozenset()
-    days = activities['start_date_local'].dt.strftime('%Y-%m-%d')
-    categories = activities['sport_type'].map(get_sport_category)
-    ids = set()
-    for day, sport_type, distance_km in events:
-        candidates = activities[(days == day) & (categories == get_sport_category(sport_type))]
-        if distance_km:
-            off = (candidates['distance'] / 1000 - distance_km).abs()
-            candidates = candidates[off <= RACE_DISTANCE_TOLERANCE * distance_km]
-            off = off[candidates.index]
-        else:
-            off = -candidates['distance']   # no distance given: the longest that day
-        if not candidates.empty:
-            ids.add(int(candidates.loc[off.idxmin(), 'id']))
-    return frozenset(ids)
+    ids = (race_activity(activities, *event) for event in events)
+    return frozenset(i for i in ids if i is not None)
 
 
 async def races_changed(z2: Zone2) -> None:

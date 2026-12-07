@@ -1,4 +1,5 @@
 import asyncio
+from io import BytesIO
 
 import matplotlib.pyplot as plt
 import aiosqlite
@@ -8,6 +9,7 @@ from backend.db import get_db
 from backend.dependencies import get_z2
 from backend.services.export_cache import export_cache as _cache
 from backend.services.stats_cache import get_previous_weekly_report_cached, get_weekly_report_cached
+from backend.services.year_poster import Design, year_poster
 from backend.services.zones import resolve_hr_zones
 from zone2.core import Zone2
 from zone2.visualizer import StravaVisualizer
@@ -131,6 +133,18 @@ def export_year_in_sport(
         ))
     _cache.put("year-in-sport", params, buf)
     return _png_response(buf)
+
+
+@router.get("/year-poster")
+async def export_year_poster(design: Design, year: int | None = None, z2: Zone2 = Depends(get_z2)):
+    """The year's 50 x 70 cm poster as one self-contained SVG: the browser draws it to PNG or PDF."""
+    year = year or z2.clock.today().year
+    params = {"year": year, "design": design.value, "cache_version": z2.strava_activities_cache.cache_version}
+    cached = _cache.get("year-poster", params)
+    if cached is None:
+        cached = BytesIO((await asyncio.to_thread(year_poster, z2, year, design)).encode())
+        _cache.put("year-poster", params, cached)
+    return Response(cached.getvalue(), media_type="image/svg+xml")
 
 
 @router.get("/activity/{activity_id}")

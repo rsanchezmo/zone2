@@ -10,6 +10,7 @@ import { parseLocalDate, todayLocalStr } from '../utils/dates'
 import { WEEKDAYS_SHORT } from '../constants/weekdays'
 import StatCard from '../components/shared/StatCard'
 import ExportButton from '../components/shared/ExportButton'
+import PosterButton from '../components/shared/PosterButton'
 import ChartPanel, { LegendSwatch } from '../components/shared/ChartPanel'
 import RelativeEffortChart from '../components/shared/RelativeEffortChart'
 import GoalRing from '../components/shared/GoalRing'
@@ -225,6 +226,7 @@ export default function DashboardPage() {
           </>
         }
         actions={
+          <>
           <div className="hidden sm:flex items-center gap-2">
           <ExportButton
             url={`/api/exports/year-in-sport?year=${year}&main_sport=${mainSport}`}
@@ -239,6 +241,8 @@ export default function DashboardPage() {
             exportType="year-in-sport"
           />
           </div>
+          <PosterButton year={year} />
+          </>
         }
       />
 
