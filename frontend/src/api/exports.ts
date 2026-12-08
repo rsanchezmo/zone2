@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import api from './client';
 
-export type PosterDesign = 'night' | 'traces' | 'traces_sport';
+export type PosterDesign = 'night' | 'traces' | 'traces_sport' | 'every_year';
 
 /** The year's 50 x 70 cm poster as one SVG, which the browser draws to PNG or PDF (utils/poster.ts). */
 export function useYearPoster(year: number, design: PosterDesign) {

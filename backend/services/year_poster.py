@@ -1,8 +1,9 @@
-"""Year in sport posters: a year of activities on a 50 x 70 cm poster, in three designs.
+"""Year in sport posters: a year of activities on a 50 x 70 cm poster, in four designs.
 
 `night` draws every activity in the home city over its streets, with the year's numbers
 underneath. `traces` draws each GPS activity as its own small multiple around the year, in
-white with the races in amber; `traces_sport` colours them by sport instead.
+white with the races in amber; `traces_sport` colours them by sport instead. `every_year`
+puts every year's `traces_sport` up to the chosen one on a single poster, as a grid of panels.
 
 A poster is one self-contained SVG: an HTML page in a foreignObject with its layers and fonts
 inlined, since an SVG drawn as an image loads nothing from outside itself. The app's export
@@ -42,6 +43,7 @@ class Design(StrEnum):
     NIGHT = 'night'
     TRACES = 'traces'
     TRACES_SPORT = 'traces_sport'
+    EVERY_YEAR = 'every_year'
 
 
 BOARD_W, BOARD_H, MARGIN = 1890, 2646, 88   # 50 x 70 cm at 96 px per inch
@@ -93,12 +95,12 @@ GROUPS: dict[Group, GroupStyle] = {
     Group.RACKET: GroupStyle('#C8F03C', None, frozenset({
         'Padel', 'Tennis', 'Squash', 'Pickleball', 'Badminton', 'TableTennis', 'Racquetball'})),
     Group.TEAM: GroupStyle('#FF5E7E', None, frozenset({'Soccer', 'Basketball', 'Volleyball', 'Cricket'})),
-    Group.OTHER: GroupStyle('#E8F1FF', None, frozenset()),
+    Group.OTHER: GroupStyle('#8AA4C8', None, frozenset()),
 }
 SPORT_NAMES = {'AlpineSki': 'skiing', 'BackcountrySki': 'ski touring', 'NordicSki': 'cross-country skiing',
                'Walk': 'walking', 'Hike': 'hiking', 'TableTennis': 'table tennis', 'StandUpPaddling': 'paddleboarding'}
-# Their GPS is a scribble inside a court or pitch, not a route.
-COURT_GROUPS = {Group.RACKET, Group.TEAM}
+# Their GPS is a scribble inside a court, pitch or gym, not a route.
+NO_ROUTE_GROUPS = {Group.RACKET, Group.TEAM, Group.STRENGTH, Group.CLIMB}
 BEST_EFFORTS = (('1K', '1 km', 1000), ('1 mile', '1 mile', 1609.34), ('5K', '5K', 5000), ('10K', '10K', 10000),
                 ('10 mile', '10 mile', 16093.4), ('Half-Marathon', 'Half marathon', 21097.5),
                 ('Marathon', 'Marathon', 42195))
@@ -306,6 +308,14 @@ def load_year(year: int, activities: StravaActivitiesCache, calendar_db: Path, t
     end = dt.date(year, 12, 31) if complete else min(today, acts.d.max().date())
     home = max(range(len(places)), key=lambda i: places[i].activities) if places else None
     return YearData(year, end, complete, acts, places, home, races, prediction)
+
+
+def load_years(last: int, activities: StravaActivitiesCache, calendar_db: Path, today: dt.date) -> list[YearData]:
+    """Every year with activities up to `last`, oldest first."""
+    view = activities.get_prepared_view()
+    years = sorted({int(y) for y in view.start_date_local.dt.year.unique()}) if not view.empty else []
+    return [load_year(y, activities, calendar_db, today) for y in years if y < last] + \
+        [load_year(last, activities, calendar_db, today)]
 
 
 # ── Downloads, kept in the cache dir ──────────────────────────────────────
@@ -531,35 +541,39 @@ class GridLayout:
     rows: int
     hole_w: int   # cells the title takes, centred
     hole_h: int
+    w: float = CONTENT_W
+    h: float = GRID_H
 
     @property
     def cell_w(self) -> float:
-        return CONTENT_W / self.cols
+        return self.w / self.cols
 
     @property
     def cell_h(self) -> float:
-        return GRID_H / self.rows
+        return self.h / self.rows
 
     @property
     def cells(self) -> int:
         return self.cols * self.rows - self.hole_w * self.hole_h
 
 
-def grid_layout(n: int) -> GridLayout:
-    """The grid that holds n traces around a centred hole for the title: one with no empty
+def grid_layout(n: int, w: float = CONTENT_W, h: float = GRID_H) -> GridLayout:
+    """The grid that holds n traces in w x h around a centred hole for the title: one with no empty
     row if it can, then two columns of traces either side, then the fewest empty cells,
     then the squarest cells. When every grid leaves a row empty (a few traces): the fewest empty cells."""
+    k = w / CONTENT_W
     options = []
     for cols in range(4, 21):
         for rows in range(5, 31):
-            ratio = (GRID_H / rows) / (CONTENT_W / cols)
+            ratio = (h / rows) / (w / cols)
             if not 0.88 <= ratio <= 1.25:
                 continue
             for hole_w in range(cols, 2, -2):
                 for hole_h in range(rows - 2, 0, -2):
-                    layout = GridLayout(cols, rows, hole_w, hole_h)
+                    layout = GridLayout(cols, rows, hole_w, hole_h, w, h)
                     blanks = layout.cells - n
-                    if hole_w * layout.cell_w < TITLE_W or not TITLE_H <= hole_h * layout.cell_h <= 900 or blanks < 0:
+                    if (hole_w * layout.cell_w < TITLE_W * k or not TITLE_H * k <= hole_h * layout.cell_h <= 900 * k
+                            or blanks < 0):
                         continue
                     empty_row = blanks >= cols
                     options.append(((empty_row, blanks if empty_row else 0, (cols - hole_w) // 2 < 2, blanks,
@@ -569,7 +583,8 @@ def grid_layout(n: int) -> GridLayout:
     return min(options, key=lambda o: o[0])[1]
 
 
-def grid_svg(gps: pd.DataFrame, layout: GridLayout, color: Callable[[Any], str], race_color: str) -> str:
+def grid_svg(gps: pd.DataFrame, layout: GridLayout, color: Callable[[Any], str], race_color: str,
+             line: float = 1.0) -> str:
     """Each trace in its own cell, in reading order around the hole; a partial last row is centred."""
     hx, hy = (layout.cols - layout.hole_w) // 2, (layout.rows - layout.hole_h) // 2
     slots = [(r, c) for r in range(layout.rows) for c in range(layout.cols)
@@ -586,13 +601,13 @@ def grid_svg(gps: pd.DataFrame, layout: GridLayout, color: Callable[[Any], str],
         y0 = r * layout.cell_h + (layout.cell_h - size) / 2
         proj = fit(np.array(a.pts), size, size, pad)
         d = path_d(a.pts, lambda la, lo: (proj(la, lo)[0] + x0, proj(la, lo)[1] + y0), 0.8)
-        stroke, width = (race_color, 3.0) if a.race else (color(a), 2.4)
+        stroke, width = (race_color, 3.0 * line) if a.race else (color(a), 2.4 * line)
         halo.append(f'<path d="{d}" stroke="{stroke}" stroke-width="{width * 2.4:.1f}"/>')
         body.append(f'<path d="{d}" stroke="{stroke}" stroke-width="{width:.1f}"/>')
     attrs = 'fill="none" stroke-linecap="round" stroke-linejoin="round"'
-    return svg(CONTENT_W, GRID_H,
+    return svg(layout.w, layout.h,
                '<defs><filter id="g" x="-20%" y="-20%" width="140%" height="140%">'
-               '<feGaussianBlur stdDeviation="3.2"/></filter></defs>'
+               f'<feGaussianBlur stdDeviation="{3.2 * line:.2f}"/></filter></defs>'
                f'<g {attrs} opacity="0.45" filter="url(#g)">{"".join(halo)}</g><g {attrs}>{"".join(body)}</g>')
 
 
@@ -613,10 +628,10 @@ def board_open() -> str:
             f"background: #000000; color: {INK}; font-family: 'Archivo', sans-serif\">")
 
 
-def title_block(year: int, size: int) -> str:
-    return (f'<h1 style="margin: 0; {DISPLAY}; font-weight: 800; font-size: {size}px; line-height: 0.78; '
+def title_block(year: int, size: float, sub: float = 60) -> str:
+    return (f'<h1 style="margin: 0; {DISPLAY}; font-weight: 800; font-size: {size:.0f}px; line-height: 0.78; '
             f'letter-spacing: -0.01em; color: {WHITE}">{year}</h1>'
-            f'<p style="margin: 0; font-size: 60px; font-weight: 500; letter-spacing: -0.01em; color: {WHITE}">'
+            f'<p style="margin: 0; font-size: {sub:.0f}px; font-weight: 500; letter-spacing: -0.01em; color: {WHITE}">'
             'A year in sport</p>')
 
 
@@ -824,37 +839,82 @@ def night_poster(y: YearData, maps: Path, cache: Path, fonts: str) -> str:
     return poster(f'{y.year}, a year in sport', ''.join(parts), fonts)
 
 
+def year_traces(y: YearData) -> pd.DataFrame:
+    return y.acts[y.acts.pts.notna() & ~y.acts.g.isin(NO_ROUTE_GROUPS)].reset_index(drop=True)
+
+
+def traces_area(year: int, gps: pd.DataFrame, by_sport: bool, left: float, top: float, w: float, h: float) -> str:
+    """The year's traces around its title, in a w x h box at (left, top) of the board."""
+    k = w / CONTENT_W
+    layout = grid_layout(len(gps), w, h)
+    # Lines thin less than the box shrinks, so a small panel's traces still print.
+    line = math.sqrt(k)
+    if by_sport:
+        layer = grid_svg(gps, layout, lambda a: GROUPS[Group(a.g)].color, WHITE, line)
+    else:
+        layer = grid_svg(gps, layout, lambda a: INK, AMBER, line)
+    hole = (left + (layout.cols - layout.hole_w) // 2 * layout.cell_w,
+            top + (layout.rows - layout.hole_h) // 2 * layout.cell_h,
+            layout.hole_w * layout.cell_w, layout.hole_h * layout.cell_h)
+    return (img(layer, f'Every GPS activity of {year} as its own trace, in date order',
+                f'position: absolute; left: {left:.0f}px; top: {top:.0f}px; width: {w:.0f}px; height: {h:.0f}px') +
+            f'<div style="position: absolute; left: {hole[0]:.0f}px; top: {hole[1]:.0f}px; width: {hole[2]:.0f}px; '
+            f'height: {hole[3]:.0f}px; display: flex; flex-direction: column; align-items: center; '
+            f'justify-content: center; gap: {22 * k:.0f}px">{title_block(year, 480 * k, 60 * k)}</div>')
+
+
 def traces_poster(y: YearData, by_sport: bool, fonts: str) -> str:
     """Every GPS route as its own small multiple, in date order around the year."""
-    gps = y.acts[y.acts.pts.notna() & ~y.acts.g.isin(COURT_GROUPS)].reset_index(drop=True)
+    gps = year_traces(y)
     if gps.empty:
         raise NotFound(f'No GPS activities in {y.year}')
-    layout = grid_layout(len(gps))
-    hole = (MARGIN + (layout.cols - layout.hole_w) // 2 * layout.cell_w,
-            MARGIN + (layout.rows - layout.hole_h) // 2 * layout.cell_h,
-            layout.hole_w * layout.cell_w, layout.hole_h * layout.cell_h)
-    if by_sport:
-        layer = grid_svg(gps, layout, lambda a: GROUPS[Group(a.g)].color, WHITE)
-    else:
-        layer = grid_svg(gps, layout, lambda a: INK, AMBER)
-    board = (board_open() +
-             img(layer, 'Every GPS activity of the year as its own trace, in date order',
-                 f'position: absolute; left: {MARGIN}px; top: {MARGIN}px; width: {CONTENT_W}px; height: {GRID_H}px') +
-             f'<div style="position: absolute; left: {hole[0]:.0f}px; top: {hole[1]:.0f}px; width: {hole[2]:.0f}px; '
-             f'height: {hole[3]:.0f}px; display: flex; flex-direction: column; align-items: center; '
-             f'justify-content: center; gap: 22px">{title_block(y.year, 480)}</div></div>')
+    board = board_open() + traces_area(y.year, gps, by_sport, MARGIN, MARGIN, CONTENT_W, GRID_H) + '</div>'
     return poster(f'{y.year}, every trace', board, fonts)
 
 
-def build_poster(design: Design, y: YearData, maps: Path, cache: Path) -> str:
-    """The poster as one SVG. `maps` holds the coverage cities (the night map's streets),
-    `cache` the fonts and the world map, downloaded on first use."""
+PANEL_GAP = 56
+
+
+def panel_grid(n: int) -> tuple[int, int]:
+    """Columns and rows for n panels whose shape is closest to the board's."""
+    def misfit(cols: int) -> float:
+        rows = math.ceil(n / cols)
+        w = (CONTENT_W - (cols - 1) * PANEL_GAP) / cols
+        h = (GRID_H - (rows - 1) * PANEL_GAP) / rows
+        return abs(math.log(w / h * BOARD_H / BOARD_W))
+    cols = min(range(1, n + 1), key=misfit)
+    return cols, math.ceil(n / cols)
+
+
+def every_year_poster(years: list[YearData], fonts: str) -> str:
+    """Each year's traces-by-sport poster as a panel, oldest first in reading order."""
+    traced = [(y.year, gps) for y in years if not (gps := year_traces(y)).empty]
+    if not traced:
+        raise NotFound('No GPS activities yet')
+    cols, rows = panel_grid(len(traced))
+    w = (CONTENT_W - (cols - 1) * PANEL_GAP) / cols
+    h = (GRID_H - (rows - 1) * PANEL_GAP) / rows
+    panels = []
+    for i, (year, gps) in enumerate(traced):
+        r, c = divmod(i, cols)
+        c += (cols - min(cols, len(traced) - r * cols)) / 2   # a partial last row is centred
+        panels.append(traces_area(year, gps, True, MARGIN + c * (w + PANEL_GAP), MARGIN + r * (h + PANEL_GAP), w, h))
+    return poster(f'{traced[0][0]} to {traced[-1][0]}, every trace', board_open() + ''.join(panels) + '</div>', fonts)
+
+
+def build_poster(design: Design, years: list[YearData], maps: Path, cache: Path) -> str:
+    """The poster as one SVG: of every year in `years` (oldest first) for EVERY_YEAR, else of
+    the last. `maps` holds the coverage cities (the night map's streets), `cache` the fonts
+    and the world map, downloaded on first use."""
     fonts = embedded_fonts(cache)
+    if design == Design.EVERY_YEAR:
+        return every_year_poster(years, fonts)
     if design == Design.NIGHT:
-        return night_poster(y, maps, cache, fonts)
-    return traces_poster(y, design == Design.TRACES_SPORT, fonts)
+        return night_poster(years[-1], maps, cache, fonts)
+    return traces_poster(years[-1], design == Design.TRACES_SPORT, fonts)
 
 
 def year_poster(z2: Zone2, year: int, design: Design) -> str:
-    y = load_year(year, z2.strava_activities_cache, z2.data.calendar_db, z2.clock.today())
-    return build_poster(design, y, osm_dir(), z2.workdir / 'year_poster')
+    args = (year, z2.strava_activities_cache, z2.data.calendar_db, z2.clock.today())
+    years = load_years(*args) if design == Design.EVERY_YEAR else [load_year(*args)]
+    return build_poster(design, years, osm_dir(), z2.workdir / 'year_poster')

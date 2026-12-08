@@ -77,7 +77,7 @@ The rest of `zone2/`: `best_efforts.py` (records), `race_predictions.py`, `train
 - `activities.py` — List, filter, sort activities; polylines for maps; similar activities
 - `stats.py` — Weekly reports, year-in-sport, personal records, race predictions, relative effort, streaks
 - `calendar.py` — Training session CRUD, scoring
-- `exports.py` — PNG image generation (weekly reports, heatmaps, activity plots), and the 50×70 cm year poster (`services/year_poster.py`): one self-contained SVG (HTML in a foreignObject, layers and fonts inlined) that the Dashboard's Poster dialog draws to PNG or PDF in the browser, so the Pi never rasterizes it; `scripts/year_poster.py` renders the same posters with headless Chrome
+- `exports.py` — PNG image generation (weekly reports, heatmaps, activity plots), and the 50×70 cm year poster (`services/year_poster.py`; one year, or every year's traces as panels): one self-contained SVG (HTML in a foreignObject, layers and fonts inlined) that the Dashboard's Poster dialog draws to PNG or PDF in the browser, so the Pi never rasterizes it; `scripts/year_poster.py` renders the same posters with headless Chrome
 - `sync.py` — Background sync tasks, stream backfill, cache status
 - `athlete.py` — Profile, rate limits, HR zones; connecting Strava (`POST /api/athlete/strava/connect` returns Strava's consent page for the browser's origin, which comes back to `/api/athlete/strava/callback`; `services/strava_auth.py` checks the one-off state and the scopes granted and keeps the token). The app runs without a token: `StravaEndpoint.connected` is false, Strava reads raise `StravaNotConnected` (503) and the frontend shows Connect Strava
 - `gear.py` — Gear with activity rollups

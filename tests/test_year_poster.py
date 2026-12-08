@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from backend.services import year_poster
-from backend.services.year_poster import Design, grid_layout
+from backend.services.year_poster import Design, grid_layout, panel_grid
 
 
 @pytest.fixture
@@ -54,3 +54,15 @@ def test_a_full_year_of_traces_fills_its_rows_with_two_columns_either_side():
     layout = grid_layout(92)
     assert layout.cells - 92 < layout.cols
     assert (layout.cols - layout.hole_w) // 2 >= 2
+
+
+@pytest.mark.parametrize("n", [30, 92, 213])
+def test_a_panel_of_the_every_year_poster_holds_a_years_traces(n):
+    layout = grid_layout(n, 534, 786)
+    assert layout.cells >= n
+    assert layout.hole_w * layout.cell_w >= year_poster.TITLE_W * 534 / year_poster.CONTENT_W
+
+
+@pytest.mark.parametrize(("years", "grid"), [(1, (1, 1)), (4, (2, 2)), (9, (3, 3)), (10, (3, 4))])
+def test_the_every_year_poster_lays_its_years_out_like_small_posters(years, grid):
+    assert panel_grid(years) == grid

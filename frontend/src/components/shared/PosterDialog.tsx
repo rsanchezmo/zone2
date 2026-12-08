@@ -17,6 +17,7 @@ const DESIGNS: { value: PosterDesign; label: string }[] = [
   { value: 'night', label: 'Night map' },
   { value: 'traces', label: 'Every trace' },
   { value: 'traces_sport', label: 'Traces by sport' },
+  { value: 'every_year', label: 'Every year' },
 ]
 
 const FORMATS: { value: Format; label: string }[] = [
